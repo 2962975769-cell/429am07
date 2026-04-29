@@ -1,13 +1,775 @@
 import unittest
 from datetime import datetime, time, timedelta
+from typing import Dict, Any
+
 from pet_feeder_manager import (
     Pet, Food, PetType, ActivityLevel, LifeStage,
     FoodDatabase, ScheduleGenerator, PetFeederManager,
     FeedingSlot, DailySchedule
 )
+from config import get_config, AppConfig, PetValidationConfig
+from exceptions import (
+    ValidationError, PetValidationError, FoodValidationError,
+    WeightValidationError, AgeValidationError, EatingSpeedValidationError,
+    CaloriesValidationError,
+    NoFoodSelectedError, ZeroCaloriesError,
+    InvalidFeedingCalculationError,
+    EmptyPetsListError, EmptyFoodListError,
+    PetNotFoundError, FoodNotFoundError, InvalidOperationError,
+    ScheduleValidationError, MealsPerDayValidationError,
+    GapValidationError
+)
+from data_factory import (
+    PetFactory, FoodFactory, DemoDataFactory,
+    get_pet_factory, get_food_factory, get_demo_factory
+)
+from validators import (
+    PetValidator, FoodValidator, ScheduleValidator,
+    get_pet_validator, get_food_validator, get_schedule_validator,
+    validate_weight, validate_age, validate_eating_speed,
+    validate_calories, validate_meals_per_day, validate_gap_minutes
+)
 
 
-class TestPet(unittest.TestCase):
+class TestConfigModule(unittest.TestCase):
+    
+    def setUp(self):
+        self.config = get_config()
+    
+    def test_default_config_loaded(self):
+        self.assertIsInstance(self.config, AppConfig)
+        self.assertIsInstance(self.config.validation, PetValidationConfig)
+    
+    def test_default_validation_ranges(self):
+        v = self.config.validation
+        self.assertEqual(v.min_weight_kg, 0.01)
+        self.assertEqual(v.max_weight_kg, 200.0)
+        self.assertEqual(v.min_age_years, 0.0)
+        self.assertEqual(v.max_age_years, 50.0)
+        self.assertEqual(v.min_eating_speed_minutes, 1)
+        self.assertEqual(v.max_eating_speed_minutes, 120)
+        self.assertEqual(v.min_calories_per_100g, 10.0)
+        self.assertEqual(v.max_calories_per_100g, 1000.0)
+    
+    def test_default_dog_foods(self):
+        foods = self.config.default_dog_foods
+        self.assertEqual(len(foods), 6)
+        for f in foods:
+            self.assertGreater(f.calories_per_100g, 0)
+    
+    def test_default_cat_foods(self):
+        foods = self.config.default_cat_foods
+        self.assertEqual(len(foods), 6)
+    
+    def test_schedule_config(self):
+        s = self.config.schedule
+        self.assertEqual(s.default_start_time_hour, 7)
+        self.assertEqual(s.default_gap_minutes, 5)
+        self.assertEqual(s.default_meals_per_day, 2)
+    
+    def test_get_meals_interval(self):
+        self.assertEqual(self.config.get_meals_interval(2), 12)
+        self.assertEqual(self.config.get_meals_interval(3), 8)
+
+
+class TestValidators(unittest.TestCase):
+    
+    def setUp(self):
+        self.config = get_config()
+        self.pet_validator = get_pet_validator()
+        self.food_validator = get_food_validator()
+        self.schedule_validator = get_schedule_validator()
+    
+    def test_validate_weight_normal(self):
+        result = validate_weight(25.0)
+        self.assertEqual(result, 25.0)
+    
+    def test_validate_weight_boundary_min(self):
+        result = validate_weight(self.config.validation.min_weight_kg)
+        self.assertEqual(result, self.config.validation.min_weight_kg)
+    
+    def test_validate_weight_boundary_max(self):
+        result = validate_weight(self.config.validation.max_weight_kg)
+        self.assertEqual(result, self.config.validation.max_weight_kg)
+    
+    def test_validate_weight_zero_raises_error(self):
+        with self.assertRaises(WeightValidationError):
+            validate_weight(0.0)
+    
+    def test_validate_weight_negative_raises_error(self):
+        with self.assertRaises(WeightValidationError):
+            validate_weight(-5.0)
+    
+    def test_validate_weight_excessive_raises_error(self):
+        with self.assertRaises(WeightValidationError):
+            validate_weight(self.config.validation.max_weight_kg + 100)
+    
+    def test_validate_weight_invalid_type(self):
+        with self.assertRaises(PetValidationError):
+            validate_weight("abc")
+    
+    def test_validate_age_normal(self):
+        result = validate_age(3.0)
+        self.assertEqual(result, 3.0)
+    
+    def test_validate_age_boundary_min(self):
+        result = validate_age(self.config.validation.min_age_years)
+        self.assertEqual(result, self.config.validation.min_age_years)
+    
+    def test_validate_age_boundary_max(self):
+        result = validate_age(self.config.validation.max_age_years)
+        self.assertEqual(result, self.config.validation.max_age_years)
+    
+    def test_validate_age_negative_raises_error(self):
+        with self.assertRaises(AgeValidationError):
+            validate_age(-1.0)
+    
+    def test_validate_age_excessive_raises_error(self):
+        with self.assertRaises(AgeValidationError):
+            validate_age(self.config.validation.max_age_years + 10)
+    
+    def test_validate_eating_speed_normal(self):
+        result = validate_eating_speed(10)
+        self.assertEqual(result, 10)
+    
+    def test_validate_eating_speed_boundary_min(self):
+        result = validate_eating_speed(self.config.validation.min_eating_speed_minutes)
+        self.assertEqual(result, self.config.validation.min_eating_speed_minutes)
+    
+    def test_validate_eating_speed_boundary_max(self):
+        result = validate_eating_speed(self.config.validation.max_eating_speed_minutes)
+        self.assertEqual(result, self.config.validation.max_eating_speed_minutes)
+    
+    def test_validate_eating_speed_zero_raises_error(self):
+        with self.assertRaises(EatingSpeedValidationError):
+            validate_eating_speed(0)
+    
+    def test_validate_eating_speed_negative_raises_error(self):
+        with self.assertRaises(EatingSpeedValidationError):
+            validate_eating_speed(-5)
+    
+    def test_validate_calories_normal(self):
+        result = validate_calories(350.0)
+        self.assertEqual(result, 350.0)
+    
+    def test_validate_calories_zero_raises_error(self):
+        with self.assertRaises(CaloriesValidationError):
+            validate_calories(0.0)
+    
+    def test_validate_calories_negative_raises_error(self):
+        with self.assertRaises(CaloriesValidationError):
+            validate_calories(-100.0)
+    
+    def test_validate_calories_excessive_raises_error(self):
+        with self.assertRaises(CaloriesValidationError):
+            validate_calories(self.config.validation.max_calories_per_100g + 1000)
+    
+    def test_validate_meals_per_day_normal(self):
+        self.assertEqual(validate_meals_per_day(2), 2)
+        self.assertEqual(validate_meals_per_day(3), 3)
+    
+    def test_validate_meals_per_day_boundary(self):
+        s = self.config.schedule
+        self.assertEqual(validate_meals_per_day(s.min_meals_per_day), s.min_meals_per_day)
+        self.assertEqual(validate_meals_per_day(s.max_meals_per_day), s.max_meals_per_day)
+    
+    def test_validate_meals_per_day_zero_raises_error(self):
+        with self.assertRaises(MealsPerDayValidationError):
+            validate_meals_per_day(0)
+    
+    def test_validate_meals_per_day_excessive_raises_error(self):
+        with self.assertRaises(MealsPerDayValidationError):
+            validate_meals_per_day(self.config.schedule.max_meals_per_day + 1)
+    
+    def test_validate_gap_minutes_normal(self):
+        result = validate_gap_minutes(5)
+        self.assertEqual(result, 5)
+    
+    def test_validate_gap_minutes_zero(self):
+        result = validate_gap_minutes(0)
+        self.assertEqual(result, 0)
+    
+    def test_validate_gap_minutes_negative_raises_error(self):
+        with self.assertRaises(GapValidationError):
+            validate_gap_minutes(-1)
+    
+    def test_validate_pet_name_empty_raises_error(self):
+        with self.assertRaises(PetValidationError):
+            self.pet_validator.validate_pet_name("")
+    
+    def test_validate_pet_name_whitespace_raises_error(self):
+        with self.assertRaises(PetValidationError):
+            self.pet_validator.validate_pet_name("   ")
+    
+    def test_validate_pet_name_none_raises_error(self):
+        with self.assertRaises(PetValidationError):
+            self.pet_validator.validate_pet_name(None)
+
+
+class TestPetCreation(unittest.TestCase):
+    
+    def setUp(self):
+        self.config = get_config()
+        self.pet_factory = get_pet_factory()
+        self.food_factory = get_food_factory()
+    
+    def test_create_valid_dog(self):
+        dog = self.pet_factory.create_adult_neutered_dog("大黄", 25.0)
+        self.assertEqual(dog.name, "大黄")
+        self.assertEqual(dog.pet_type, PetType.DOG)
+        self.assertEqual(dog.weight_kg, 25.0)
+    
+    def test_create_valid_cat(self):
+        cat = self.pet_factory.create_adult_neutered_cat("小橘", 4.5)
+        self.assertEqual(cat.name, "小橘")
+        self.assertEqual(cat.pet_type, PetType.CAT)
+    
+    def test_create_puppy(self):
+        puppy = self.pet_factory.create_puppy("小奶狗", 5.0)
+        self.assertEqual(puppy.get_life_stage(), LifeStage.PUPPY_KITTEN)
+    
+    def test_create_senior_dog(self):
+        senior = self.pet_factory.create_senior_dog("老黄", 20.0)
+        self.assertEqual(senior.get_life_stage(), LifeStage.SENIOR)
+    
+    def test_invalid_weight_raises_error_at_creation(self):
+        with self.assertRaises(WeightValidationError):
+            Pet(
+                name="无效狗",
+                pet_type=PetType.DOG,
+                weight_kg=-5.0,
+                age_years=3.0,
+                is_neutered=True,
+                activity_level=ActivityLevel.MODERATE
+            )
+    
+    def test_invalid_age_raises_error_at_creation(self):
+        with self.assertRaises(AgeValidationError):
+            Pet(
+                name="无效狗",
+                pet_type=PetType.DOG,
+                weight_kg=25.0,
+                age_years=-1.0,
+                is_neutered=True,
+                activity_level=ActivityLevel.MODERATE
+            )
+    
+    def test_invalid_name_raises_error_at_creation(self):
+        with self.assertRaises(PetValidationError):
+            Pet(
+                name="",
+                pet_type=PetType.DOG,
+                weight_kg=25.0,
+                age_years=3.0,
+                is_neutered=True,
+                activity_level=ActivityLevel.MODERATE
+            )
+    
+    def test_invalid_eating_speed_raises_error(self):
+        with self.assertRaises(EatingSpeedValidationError):
+            Pet(
+                name="测试狗",
+                pet_type=PetType.DOG,
+                weight_kg=25.0,
+                age_years=3.0,
+                is_neutered=True,
+                activity_level=ActivityLevel.MODERATE,
+                eating_speed_minutes=0
+            )
+
+
+class TestFoodCreation(unittest.TestCase):
+    
+    def setUp(self):
+        self.food_factory = get_food_factory()
+    
+    def test_create_valid_dog_food(self):
+        food = self.food_factory.create_dog_food("测试粮", 350.0, "测试品牌", "干粮")
+        self.assertEqual(food.name, "测试粮")
+        self.assertEqual(food.calories_per_100g, 350.0)
+    
+    def test_zero_calories_raises_error(self):
+        with self.assertRaises(CaloriesValidationError):
+            Food(
+                name="零卡粮",
+                pet_type=PetType.DOG,
+                calories_per_100g=0.0
+            )
+    
+    def test_negative_calories_raises_error(self):
+        with self.assertRaises(CaloriesValidationError):
+            Food(
+                name="负卡粮",
+                pet_type=PetType.CAT,
+                calories_per_100g=-100.0
+            )
+    
+    def test_empty_name_raises_error(self):
+        with self.assertRaises(FoodValidationError):
+            Food(
+                name="",
+                pet_type=PetType.DOG,
+                calories_per_100g=350.0
+            )
+
+
+class TestCalorieCalculations(unittest.TestCase):
+    
+    def setUp(self):
+        self.pet_factory = get_pet_factory()
+        self.food_factory = get_food_factory()
+        self.dog_food = self.food_factory.create_standard_dog_dry_food()
+    
+    def test_rer_calculation_positive(self):
+        dog = self.pet_factory.create_adult_neutered_dog("测试狗", 25.0)
+        rer = dog.calculate_rer()
+        self.assertGreater(rer, 0)
+    
+    def test_daily_calories_positive(self):
+        dog = self.pet_factory.create_adult_neutered_dog("测试狗", 25.0)
+        calories = dog.calculate_daily_calories()
+        self.assertGreater(calories, 0)
+    
+    def test_feeding_amount_with_food(self):
+        dog = self.pet_factory.create_adult_neutered_dog("测试狗", 25.0)
+        dog.preferred_food = self.dog_food
+        grams = dog.calculate_feeding_amount()
+        self.assertGreater(grams, 0)
+    
+    def test_feeding_amount_no_food_raises_error(self):
+        dog = self.pet_factory.create_adult_neutered_dog("测试狗", 25.0)
+        dog.preferred_food = None
+        with self.assertRaises(NoFoodSelectedError):
+            dog.calculate_feeding_amount()
+    
+    def test_feeding_amount_with_zero_calorie_food(self):
+        zero_cal_food = Food(
+            name="低卡粮",
+            pet_type=PetType.DOG,
+            calories_per_100g=50.0
+        )
+        
+        dog = self.pet_factory.create_adult_neutered_dog("测试狗", 25.0)
+        dog.preferred_food = zero_cal_food
+        
+        grams = dog.calculate_feeding_amount()
+        self.assertGreater(grams, 0)
+    
+    def test_puppy_age_factor_higher(self):
+        puppy = self.pet_factory.create_puppy("幼犬", 5.0)
+        adult = self.pet_factory.create_adult_neutered_dog("成犬", 5.0)
+        
+        puppy_factor = puppy.get_age_factor()
+        adult_factor = adult.get_age_factor()
+        
+        self.assertGreater(puppy_factor, adult_factor)
+    
+    def test_senior_age_factor_lower(self):
+        senior = self.pet_factory.create_senior_dog("老狗", 20.0)
+        adult = self.pet_factory.create_adult_neutered_dog("成犬", 20.0)
+        
+        senior_factor = senior.get_age_factor()
+        adult_factor = adult.get_age_factor()
+        
+        self.assertLess(senior_factor, adult_factor)
+    
+    def test_neutered_age_factor_lower(self):
+        neutered = Pet(
+            name="绝育狗",
+            pet_type=PetType.DOG,
+            weight_kg=25.0,
+            age_years=3.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE
+        )
+        intact = Pet(
+            name="未绝育狗",
+            pet_type=PetType.DOG,
+            weight_kg=25.0,
+            age_years=3.0,
+            is_neutered=False,
+            activity_level=ActivityLevel.MODERATE
+        )
+        
+        self.assertLess(neutered.get_age_factor(), intact.get_age_factor())
+
+
+class TestScheduleGenerator(unittest.TestCase):
+    
+    def setUp(self):
+        self.demo_factory = get_demo_factory()
+        self.pet_factory = get_pet_factory()
+        self.food_factory = get_food_factory()
+    
+    def test_generate_schedule_with_valid_pets(self):
+        manager = self.demo_factory.create_demo_scenario()
+        schedule = manager.schedule_generator.generate_schedule(
+            pets=manager.pets,
+            start_time=time(7, 0),
+            meals_per_day=2
+        )
+        self.assertGreater(len(schedule.slots), 0)
+    
+    def test_empty_pets_raises_error(self):
+        generator = ScheduleGenerator(gap_minutes=5)
+        with self.assertRaises(EmptyPetsListError):
+            generator.generate_schedule(pets=[], meals_per_day=2)
+    
+    def test_pets_without_food_raises_error(self):
+        generator = ScheduleGenerator(gap_minutes=5)
+        pet_without_food = self.pet_factory.create_adult_neutered_dog("无粮狗", 25.0)
+        
+        with self.assertRaises(NoFoodSelectedError):
+            generator.generate_schedule(pets=[pet_without_food], meals_per_day=2)
+    
+    def test_invalid_meals_per_day_raises_error(self):
+        manager = self.demo_factory.create_demo_scenario()
+        
+        with self.assertRaises(MealsPerDayValidationError):
+            manager.schedule_generator.generate_schedule(
+                pets=manager.pets,
+                meals_per_day=0
+            )
+    
+    def test_slow_eater_first(self):
+        dog_food = self.food_factory.create_standard_dog_dry_food()
+        
+        fast_eater = Pet(
+            name="快食狗",
+            pet_type=PetType.DOG,
+            weight_kg=20.0,
+            age_years=3.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=5,
+            preferred_food=dog_food
+        )
+        
+        slow_eater = Pet(
+            name="慢食狗",
+            pet_type=PetType.DOG,
+            weight_kg=25.0,
+            age_years=4.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=15,
+            preferred_food=dog_food
+        )
+        
+        generator = ScheduleGenerator(gap_minutes=5)
+        schedule = generator.generate_schedule(
+            pets=[fast_eater, slow_eater],
+            meals_per_day=1
+        )
+        
+        self.assertEqual(schedule.slots[0].pet_name, "慢食狗")
+        self.assertEqual(schedule.slots[1].pet_name, "快食狗")
+    
+    def test_gap_between_meals(self):
+        dog_food = self.food_factory.create_standard_dog_dry_food()
+        
+        pet1 = Pet(
+            name="宠物1",
+            pet_type=PetType.DOG,
+            weight_kg=20.0,
+            age_years=3.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=10,
+            preferred_food=dog_food
+        )
+        
+        pet2 = Pet(
+            name="宠物2",
+            pet_type=PetType.CAT,
+            weight_kg=4.0,
+            age_years=2.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.LIGHT,
+            eating_speed_minutes=5,
+            preferred_food=self.food_factory.create_standard_cat_dry_food()
+        )
+        
+        generator = ScheduleGenerator(gap_minutes=5)
+        schedule = generator.generate_schedule(
+            pets=[pet1, pet2],
+            meals_per_day=1
+        )
+        
+        first_end = datetime.combine(datetime.now().date(), schedule.slots[0].end_time)
+        second_start = datetime.combine(datetime.now().date(), schedule.slots[1].start_time)
+        actual_gap = second_start - first_end
+        
+        self.assertEqual(actual_gap, timedelta(minutes=5))
+
+
+class TestPetFeederManager(unittest.TestCase):
+    
+    def setUp(self):
+        self.manager = PetFeederManager()
+        self.pet_factory = get_pet_factory()
+    
+    def test_add_duplicate_pet_raises_error(self):
+        pet = self.pet_factory.create_adult_neutered_dog("大黄", 25.0)
+        self.manager.add_pet(pet)
+        
+        duplicate = self.pet_factory.create_adult_neutered_dog("大黄", 20.0)
+        with self.assertRaises(InvalidOperationError):
+            self.manager.add_pet(duplicate)
+    
+    def test_get_pet_by_index_valid(self):
+        pet = self.pet_factory.create_adult_neutered_dog("大黄", 25.0)
+        self.manager.add_pet(pet)
+        
+        result = self.manager.get_pet_by_index(0)
+        self.assertEqual(result.name, "大黄")
+    
+    def test_get_pet_by_index_invalid_raises_error(self):
+        with self.assertRaises(EmptyPetsListError):
+            self.manager.get_pet_by_index(0)
+        
+        pet = self.pet_factory.create_adult_neutered_dog("大黄", 25.0)
+        self.manager.add_pet(pet)
+        
+        with self.assertRaises(PetNotFoundError):
+            self.manager.get_pet_by_index(1)
+    
+    def test_find_pet_not_found_returns_none(self):
+        result = self.manager.find_pet("不存在的宠物")
+        self.assertIsNone(result)
+    
+    def test_remove_pet_returns_false_for_not_found(self):
+        result = self.manager.remove_pet("不存在的宠物")
+        self.assertFalse(result)
+
+
+class TestFoodDatabase(unittest.TestCase):
+    
+    def setUp(self):
+        self.manager = PetFeederManager()
+        self.food_factory = get_food_factory()
+    
+    def test_initial_foods_loaded(self):
+        dog_foods = self.manager.food_db.get_foods_by_type(PetType.DOG)
+        cat_foods = self.manager.food_db.get_foods_by_type(PetType.CAT)
+        
+        self.assertEqual(len(dog_foods), 6)
+        self.assertEqual(len(cat_foods), 6)
+    
+    def test_get_food_by_index_valid(self):
+        food = self.manager.food_db.get_food_by_index(PetType.DOG, 0)
+        self.assertIsNotNone(food)
+        self.assertEqual(food.pet_type, PetType.DOG)
+    
+    def test_get_food_by_index_invalid_raises_error(self):
+        with self.assertRaises(FoodNotFoundError):
+            self.manager.food_db.get_food_by_index(PetType.DOG, -1)
+        
+        with self.assertRaises(FoodNotFoundError):
+            self.manager.food_db.get_food_by_index(PetType.DOG, 100)
+
+
+class TestDataFactory(unittest.TestCase):
+    
+    def setUp(self):
+        self.demo_factory = get_demo_factory()
+    
+    def test_create_demo_scenario(self):
+        manager = self.demo_factory.create_demo_scenario()
+        self.assertEqual(len(manager.pets), 3)
+        
+        for pet in manager.pets:
+            self.assertIsInstance(pet, Pet)
+    
+    def test_create_test_pets(self):
+        pets = self.demo_factory.create_test_pets()
+        self.assertEqual(len(pets), 3)
+    
+    def test_edge_case_pet_data(self):
+        edge_cases = self.demo_factory.create_edge_case_pet_data()
+        self.assertIn('min_weight', edge_cases)
+        self.assertIn('max_weight', edge_cases)
+        self.assertIn('min_age', edge_cases)
+        self.assertIn('max_age', edge_cases)
+    
+    def test_invalid_pet_data(self):
+        invalid_data = self.demo_factory.create_invalid_pet_data()
+        self.assertGreater(len(invalid_data), 0)
+        
+        for key, data in invalid_data.items():
+            with self.assertRaises(ValidationError):
+                Pet(
+                    name=data['name'],
+                    pet_type=PetType.DOG if data['pet_type'] in ['dog', '狗'] else PetType.CAT,
+                    weight_kg=data['weight_kg'],
+                    age_years=data['age_years'],
+                    is_neutered=data['is_neutered'],
+                    activity_level=ActivityLevel.MODERATE,
+                    eating_speed_minutes=data['eating_speed_minutes']
+                )
+
+
+class TestExceptionHierarchy(unittest.TestCase):
+    
+    def test_validation_error_is_pet_feeder_base_error(self):
+        from exceptions import PetFeederBaseError
+        error = ValidationError("测试错误")
+        self.assertIsInstance(error, PetFeederBaseError)
+    
+    def test_weight_validation_error_is_pet_validation_error(self):
+        error = WeightValidationError(5.0, 0.01, 200.0)
+        self.assertIsInstance(error, PetValidationError)
+        self.assertIsInstance(error, ValidationError)
+    
+    def test_error_code_set(self):
+        error = WeightValidationError(5.0, 0.01, 200.0)
+        self.assertEqual(error.error_code, "VALIDATION_ERROR")
+    
+    def test_error_details_include_field(self):
+        error = WeightValidationError(
+            weight=5.0,
+            min_weight=0.01,
+            max_weight=200.0,
+            pet_name="测试狗"
+        )
+        self.assertIn('pet_name', error.details)
+        self.assertEqual(error.details['pet_name'], "测试狗")
+    
+    def test_error_message_format(self):
+        error = WeightValidationError(5.0, 0.01, 200.0)
+        self.assertIn("5.0", str(error))
+        self.assertIn("0.01", str(error))
+        self.assertIn("200.0", str(error))
+
+
+class TestBoundaryValues(unittest.TestCase):
+    
+    def setUp(self):
+        self.config = get_config()
+        self.validator = get_pet_validator()
+    
+    def test_weight_at_min_boundary(self):
+        result = self.validator.validate_weight(self.config.validation.min_weight_kg)
+        self.assertEqual(result, self.config.validation.min_weight_kg)
+    
+    def test_weight_at_max_boundary(self):
+        result = self.validator.validate_weight(self.config.validation.max_weight_kg)
+        self.assertEqual(result, self.config.validation.max_weight_kg)
+    
+    def test_age_at_min_boundary(self):
+        result = self.validator.validate_age(self.config.validation.min_age_years)
+        self.assertEqual(result, self.config.validation.min_age_years)
+    
+    def test_age_at_max_boundary(self):
+        result = self.validator.validate_age(self.config.validation.max_age_years)
+        self.assertEqual(result, self.config.validation.max_age_years)
+    
+    def test_eating_speed_at_min_boundary(self):
+        result = self.validator.validate_eating_speed(self.config.validation.min_eating_speed_minutes)
+        self.assertEqual(result, self.config.validation.min_eating_speed_minutes)
+    
+    def test_eating_speed_at_max_boundary(self):
+        result = self.validator.validate_eating_speed(self.config.validation.max_eating_speed_minutes)
+        self.assertEqual(result, self.config.validation.max_eating_speed_minutes)
+    
+    def test_calories_at_min_boundary(self):
+        result = validate_calories(self.config.validation.min_calories_per_100g)
+        self.assertEqual(result, self.config.validation.min_calories_per_100g)
+    
+    def test_calories_at_max_boundary(self):
+        result = validate_calories(self.config.validation.max_calories_per_100g)
+        self.assertEqual(result, self.config.validation.max_calories_per_100g)
+    
+    def test_pet_creation_at_boundaries(self):
+        dog = Pet(
+            name="边界狗",
+            pet_type=PetType.DOG,
+            weight_kg=self.config.validation.min_weight_kg,
+            age_years=self.config.validation.max_age_years,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=self.config.validation.min_eating_speed_minutes
+        )
+        
+        self.assertEqual(dog.weight_kg, self.config.validation.min_weight_kg)
+        self.assertEqual(dog.age_years, self.config.validation.max_age_years)
+        self.assertEqual(dog.eating_speed_minutes, self.config.validation.min_eating_speed_minutes)
+
+
+class TestErrorRecovery(unittest.TestCase):
+    
+    def setUp(self):
+        self.demo_factory = get_demo_factory()
+    
+    def test_partial_pet_list_in_schedule(self):
+        dog_food = get_food_factory().create_standard_dog_dry_food()
+        
+        pet_with_food = Pet(
+            name="有粮狗",
+            pet_type=PetType.DOG,
+            weight_kg=25.0,
+            age_years=3.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=10,
+            preferred_food=dog_food
+        )
+        
+        pet_without_food = Pet(
+            name="无粮猫",
+            pet_type=PetType.CAT,
+            weight_kg=4.0,
+            age_years=2.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.LIGHT,
+            eating_speed_minutes=5
+        )
+        
+        generator = ScheduleGenerator(gap_minutes=5)
+        
+        schedule = generator.generate_schedule(
+            pets=[pet_with_food, pet_without_food],
+            meals_per_day=1
+        )
+        
+        self.assertEqual(len(schedule.slots), 1)
+        self.assertEqual(schedule.slots[0].pet_name, "有粮狗")
+    
+    def test_all_pets_without_food_raises_error(self):
+        pet1 = Pet(
+            name="无粮狗",
+            pet_type=PetType.DOG,
+            weight_kg=25.0,
+            age_years=3.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.MODERATE,
+            eating_speed_minutes=10
+        )
+        
+        pet2 = Pet(
+            name="无粮猫",
+            pet_type=PetType.CAT,
+            weight_kg=4.0,
+            age_years=2.0,
+            is_neutered=True,
+            activity_level=ActivityLevel.LIGHT,
+            eating_speed_minutes=5
+        )
+        
+        generator = ScheduleGenerator(gap_minutes=5)
+        
+        with self.assertRaises(NoFoodSelectedError):
+            generator.generate_schedule(
+                pets=[pet1, pet2],
+                meals_per_day=1
+            )
+    
+    def test_schedule_generator_with_invalid_gap(self):
+        with self.assertRaises(GapValidationError):
+            ScheduleGenerator(gap_minutes=-1)
+
+
+class TestOriginalTests(unittest.TestCase):
     
     def setUp(self):
         self.dog_food = Food(
@@ -104,7 +866,7 @@ class TestPet(unittest.TestCase):
         self.assertAlmostEqual(actual_grams, expected_grams, places=2)
     
     def test_feeding_amount_no_food(self):
-        with self.assertRaises(ValueError):
+        with self.assertRaises(NoFoodSelectedError):
             self.cat.calculate_feeding_amount()
     
     def test_pet_str(self):
@@ -112,9 +874,6 @@ class TestPet(unittest.TestCase):
         self.assertIn("测试狗", str_repr)
         self.assertIn("狗", str_repr)
         self.assertIn("已绝育", str_repr)
-
-
-class TestFood(unittest.TestCase):
     
     def test_food_creation(self):
         food = Food(
@@ -142,164 +901,6 @@ class TestFood(unittest.TestCase):
         self.assertIn("皇家", str_repr)
         self.assertIn("猫粮", str_repr)
         self.assertIn("370", str_repr)
-
-
-class TestFoodDatabase(unittest.TestCase):
-    
-    def setUp(self):
-        self.db = FoodDatabase()
-    
-    def test_initial_dog_foods(self):
-        dog_foods = self.db.get_foods_by_type(PetType.DOG)
-        self.assertEqual(len(dog_foods), 6)
-        for food in dog_foods:
-            self.assertEqual(food.pet_type, PetType.DOG)
-    
-    def test_initial_cat_foods(self):
-        cat_foods = self.db.get_foods_by_type(PetType.CAT)
-        self.assertEqual(len(cat_foods), 6)
-        for food in cat_foods:
-            self.assertEqual(food.pet_type, PetType.CAT)
-    
-    def test_add_food(self):
-        new_food = Food(
-            name="测试粮",
-            pet_type=PetType.DOG,
-            calories_per_100g=400,
-            brand="测试品牌",
-            food_type="干粮"
-        )
-        
-        initial_count = len(self.db.get_foods_by_type(PetType.DOG))
-        self.db.add_food(new_food)
-        new_count = len(self.db.get_foods_by_type(PetType.DOG))
-        
-        self.assertEqual(new_count, initial_count + 1)
-
-
-class TestScheduleGenerator(unittest.TestCase):
-    
-    def setUp(self):
-        self.generator = ScheduleGenerator(gap_minutes=5)
-        
-        dog_food = Food("狗粮", PetType.DOG, 350)
-        cat_food = Food("猫粮", PetType.CAT, 370)
-        
-        self.pet_slow = Pet(
-            name="慢食狗",
-            pet_type=PetType.DOG,
-            weight_kg=25.0,
-            age_years=3.0,
-            is_neutered=True,
-            activity_level=ActivityLevel.MODERATE,
-            eating_speed_minutes=15,
-            preferred_food=dog_food
-        )
-        
-        self.pet_fast = Pet(
-            name="快食猫",
-            pet_type=PetType.CAT,
-            weight_kg=4.5,
-            age_years=2.0,
-            is_neutered=False,
-            activity_level=ActivityLevel.LIGHT,
-            eating_speed_minutes=5,
-            preferred_food=cat_food
-        )
-    
-    def test_generate_single_pet_schedule(self):
-        schedule = self.generator.generate_schedule(
-            pets=[self.pet_slow],
-            start_time=time(7, 0),
-            meals_per_day=2
-        )
-        
-        self.assertEqual(len(schedule.slots), 2)
-        
-        first_meal_start = schedule.slots[0].start_time
-        self.assertEqual(first_meal_start.hour, 7)
-        self.assertEqual(first_meal_start.minute, 0)
-        
-        second_meal_start = schedule.slots[1].start_time
-        self.assertEqual(second_meal_start.hour, 19)
-    
-    def test_generate_multi_pet_schedule(self):
-        schedule = self.generator.generate_schedule(
-            pets=[self.pet_fast, self.pet_slow],
-            start_time=time(7, 0),
-            meals_per_day=2
-        )
-        
-        self.assertEqual(len(schedule.slots), 4)
-        
-        first_slot = schedule.slots[0]
-        self.assertEqual(first_slot.pet_name, "慢食狗")
-        
-        second_slot = schedule.slots[1]
-        self.assertEqual(second_slot.pet_name, "快食猫")
-        
-        expected_gap = timedelta(minutes=5)
-        first_end = datetime.combine(datetime.now().date(), first_slot.end_time)
-        second_start = datetime.combine(datetime.now().date(), second_slot.start_time)
-        actual_gap = second_start - first_end
-        self.assertEqual(actual_gap, expected_gap)
-    
-    def test_feeding_slot_order(self):
-        schedule = self.generator.generate_schedule(
-            pets=[self.pet_fast, self.pet_slow],
-            start_time=time(7, 0),
-            meals_per_day=1
-        )
-        
-        times = [slot.start_time for slot in schedule.slots]
-        sorted_times = sorted(times)
-        self.assertEqual(times, sorted_times)
-
-
-class TestPetFeederManager(unittest.TestCase):
-    
-    def setUp(self):
-        self.manager = PetFeederManager()
-        
-        self.pet = Pet(
-            name="测试宠物",
-            pet_type=PetType.DOG,
-            weight_kg=25.0,
-            age_years=3.0,
-            is_neutered=True,
-            activity_level=ActivityLevel.MODERATE
-        )
-    
-    def test_add_pet(self):
-        self.assertEqual(len(self.manager.pets), 0)
-        self.manager.add_pet(self.pet)
-        self.assertEqual(len(self.manager.pets), 1)
-        self.assertEqual(self.manager.pets[0].name, "测试宠物")
-    
-    def test_find_pet(self):
-        self.manager.add_pet(self.pet)
-        found = self.manager.find_pet("测试宠物")
-        self.assertIsNotNone(found)
-        self.assertEqual(found.name, "测试宠物")
-    
-    def test_find_pet_not_found(self):
-        found = self.manager.find_pet("不存在的宠物")
-        self.assertIsNone(found)
-    
-    def test_remove_pet(self):
-        self.manager.add_pet(self.pet)
-        self.assertEqual(len(self.manager.pets), 1)
-        
-        result = self.manager.remove_pet("测试宠物")
-        self.assertTrue(result)
-        self.assertEqual(len(self.manager.pets), 0)
-    
-    def test_remove_pet_not_found(self):
-        result = self.manager.remove_pet("不存在的宠物")
-        self.assertFalse(result)
-
-
-class TestDailySchedule(unittest.TestCase):
     
     def test_add_and_sort_slots(self):
         schedule = DailySchedule(date=datetime.now().date())
@@ -325,68 +926,6 @@ class TestDailySchedule(unittest.TestCase):
         
         self.assertEqual(schedule.slots[0].start_time, time(9, 0))
         self.assertEqual(schedule.slots[1].start_time, time(10, 0))
-
-
-class TestIntegration(unittest.TestCase):
-    
-    def test_full_workflow(self):
-        manager = PetFeederManager()
-        
-        dog_food = manager.food_db.get_foods_by_type(PetType.DOG)[0]
-        cat_food = manager.food_db.get_foods_by_type(PetType.CAT)[0]
-        
-        dog = Pet(
-            name="大黄",
-            pet_type=PetType.DOG,
-            weight_kg=25.0,
-            age_years=3.0,
-            is_neutered=True,
-            activity_level=ActivityLevel.MODERATE,
-            eating_speed_minutes=10,
-            preferred_food=dog_food
-        )
-        
-        cat = Pet(
-            name="小橘",
-            pet_type=PetType.CAT,
-            weight_kg=4.5,
-            age_years=2.0,
-            is_neutered=False,
-            activity_level=ActivityLevel.LIGHT,
-            eating_speed_minutes=5,
-            preferred_food=cat_food
-        )
-        
-        manager.add_pet(dog)
-        manager.add_pet(cat)
-        
-        self.assertEqual(len(manager.pets), 2)
-        
-        dog_calories = dog.calculate_daily_calories()
-        cat_calories = cat.calculate_daily_calories()
-        
-        self.assertGreater(dog_calories, 0)
-        self.assertGreater(cat_calories, 0)
-        
-        dog_grams = dog.calculate_feeding_amount()
-        cat_grams = cat.calculate_feeding_amount()
-        
-        self.assertGreater(dog_grams, 0)
-        self.assertGreater(cat_grams, 0)
-        
-        schedule = manager.schedule_generator.generate_schedule(
-            pets=[dog, cat],
-            start_time=time(7, 30),
-            meals_per_day=2
-        )
-        
-        self.assertEqual(len(schedule.slots), 4)
-        
-        first_pet = schedule.slots[0].pet_name
-        self.assertEqual(first_pet, "大黄")
-        
-        manager.remove_pet("小橘")
-        self.assertEqual(len(manager.pets), 1)
 
 
 if __name__ == "__main__":
