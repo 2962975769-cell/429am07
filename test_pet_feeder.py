@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, time, timedelta
+from datetime import datetime, date, time, timedelta
 from typing import Dict, Any
 
 from pet_feeder_manager import (
@@ -29,6 +29,53 @@ from validators import (
     validate_weight, validate_age, validate_eating_speed,
     validate_calories, validate_meals_per_day, validate_gap_minutes
 )
+from time_provider import (
+    TimeProvider, FixedTimeProvider, SystemTimeProvider,
+    get_time_provider, set_time_provider, reset_time_provider,
+    with_fixed_time, get_fixed_time_provider_for_test
+)
+from test_config import (
+    TestConstants, get_test_constants, reset_test_constants
+)
+
+
+TEST_DATE = date(2024, 1, 15)
+TEST_START_TIME = time(7, 0)
+
+
+class BasePetFeederTestCase(unittest.TestCase):
+    fixed_time: datetime = datetime(2024, 1, 15, 8, 0, 0)
+    time_provider: FixedTimeProvider
+    test_constants: TestConstants
+    _original_provider: Any = None
+
+    @classmethod
+    def setUpClass(cls):
+        cls._original_provider = get_time_provider()
+        cls.time_provider = FixedTimeProvider(cls.fixed_time)
+        cls.test_constants = get_test_constants()
+
+    def setUp(self):
+        set_time_provider(self.time_provider)
+
+    def tearDown(self):
+        reset_time_provider()
+        if self._original_provider is not None:
+            set_time_provider(self._original_provider)
+
+    @classmethod
+    def tearDownClass(cls):
+        reset_test_constants()
+        reset_time_provider()
+
+    def create_manager_with_fixed_time(self) -> PetFeederManager:
+        return PetFeederManager(time_provider=self.time_provider)
+
+    def create_generator_with_fixed_time(self, gap_minutes: int = 5) -> ScheduleGenerator:
+        return ScheduleGenerator(gap_minutes=gap_minutes, time_provider=self.time_provider)
+
+    def get_test_date(self) -> date:
+        return self.time_provider.today()
 
 
 class TestConfigModule(unittest.TestCase):
@@ -394,29 +441,34 @@ class TestCalorieCalculations(unittest.TestCase):
         self.assertLess(neutered.get_age_factor(), intact.get_age_factor())
 
 
-class TestScheduleGenerator(unittest.TestCase):
+class TestScheduleGenerator(BasePetFeederTestCase):
     
     def setUp(self):
+        super().setUp()
         self.demo_factory = get_demo_factory()
         self.pet_factory = get_pet_factory()
         self.food_factory = get_food_factory()
     
     def test_generate_schedule_with_valid_pets(self):
-        manager = self.demo_factory.create_demo_scenario()
+        manager = PetFeederManager(time_provider=self.time_provider)
+        demo_manager = self.demo_factory.create_demo_scenario()
+        for pet in demo_manager.pets:
+            manager.add_pet(pet)
+        
         schedule = manager.schedule_generator.generate_schedule(
             pets=manager.pets,
-            start_time=time(7, 0),
+            start_time=TEST_START_TIME,
             meals_per_day=2
         )
         self.assertGreater(len(schedule.slots), 0)
     
     def test_empty_pets_raises_error(self):
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         with self.assertRaises(EmptyPetsListError):
             generator.generate_schedule(pets=[], meals_per_day=2)
     
     def test_pets_without_food_raises_error(self):
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         pet_without_food = self.pet_factory.create_adult_neutered_dog("无粮狗", 25.0)
         
         with self.assertRaises(NoFoodSelectedError):
@@ -424,9 +476,10 @@ class TestScheduleGenerator(unittest.TestCase):
     
     def test_invalid_meals_per_day_raises_error(self):
         manager = self.demo_factory.create_demo_scenario()
+        test_generator = self.create_generator_with_fixed_time()
         
         with self.assertRaises(MealsPerDayValidationError):
-            manager.schedule_generator.generate_schedule(
+            test_generator.generate_schedule(
                 pets=manager.pets,
                 meals_per_day=0
             )
@@ -456,7 +509,7 @@ class TestScheduleGenerator(unittest.TestCase):
             preferred_food=dog_food
         )
         
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         schedule = generator.generate_schedule(
             pets=[fast_eater, slow_eater],
             meals_per_day=1
@@ -467,6 +520,7 @@ class TestScheduleGenerator(unittest.TestCase):
     
     def test_gap_between_meals(self):
         dog_food = self.food_factory.create_standard_dog_dry_food()
+        test_date = self.get_test_date()
         
         pet1 = Pet(
             name="宠物1",
@@ -490,14 +544,14 @@ class TestScheduleGenerator(unittest.TestCase):
             preferred_food=self.food_factory.create_standard_cat_dry_food()
         )
         
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         schedule = generator.generate_schedule(
             pets=[pet1, pet2],
             meals_per_day=1
         )
         
-        first_end = datetime.combine(datetime.now().date(), schedule.slots[0].end_time)
-        second_start = datetime.combine(datetime.now().date(), schedule.slots[1].start_time)
+        first_end = datetime.combine(test_date, schedule.slots[0].end_time)
+        second_start = datetime.combine(test_date, schedule.slots[1].start_time)
         actual_gap = second_start - first_end
         
         self.assertEqual(actual_gap, timedelta(minutes=5))
@@ -696,13 +750,15 @@ class TestBoundaryValues(unittest.TestCase):
         self.assertEqual(dog.eating_speed_minutes, self.config.validation.min_eating_speed_minutes)
 
 
-class TestErrorRecovery(unittest.TestCase):
+class TestErrorRecovery(BasePetFeederTestCase):
     
     def setUp(self):
+        super().setUp()
         self.demo_factory = get_demo_factory()
+        self.food_factory = get_food_factory()
     
     def test_partial_pet_list_in_schedule(self):
-        dog_food = get_food_factory().create_standard_dog_dry_food()
+        dog_food = self.food_factory.create_standard_dog_dry_food()
         
         pet_with_food = Pet(
             name="有粮狗",
@@ -725,7 +781,7 @@ class TestErrorRecovery(unittest.TestCase):
             eating_speed_minutes=5
         )
         
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         
         schedule = generator.generate_schedule(
             pets=[pet_with_food, pet_without_food],
@@ -756,7 +812,7 @@ class TestErrorRecovery(unittest.TestCase):
             eating_speed_minutes=5
         )
         
-        generator = ScheduleGenerator(gap_minutes=5)
+        generator = self.create_generator_with_fixed_time(gap_minutes=5)
         
         with self.assertRaises(NoFoodSelectedError):
             generator.generate_schedule(
@@ -903,7 +959,7 @@ class TestOriginalTests(unittest.TestCase):
         self.assertIn("370", str_repr)
     
     def test_add_and_sort_slots(self):
-        schedule = DailySchedule(date=datetime.now().date())
+        schedule = DailySchedule(date=TEST_DATE)
         
         slot1 = FeedingSlot(
             pet_name="宠物1",

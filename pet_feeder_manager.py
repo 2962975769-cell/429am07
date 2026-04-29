@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from typing import List, Dict, Optional, Any
 from enum import Enum
-from datetime import datetime, time, timedelta
+from datetime import datetime, date, time, timedelta
 import os
 
 from config import get_config, AppConfig, DefaultFoodItem
@@ -16,6 +16,10 @@ from exceptions import (
 from validators import (
     get_pet_validator, get_food_validator, get_schedule_validator,
     PetValidator, FoodValidator, ScheduleValidator
+)
+from time_provider import (
+    TimeProvider, SystemTimeProvider, get_time_provider,
+    today as provider_today
 )
 
 
@@ -313,8 +317,14 @@ class FoodDatabase:
 
 
 class ScheduleGenerator:
-    def __init__(self, gap_minutes: int = 5, config: Optional[AppConfig] = None):
+    def __init__(
+        self, 
+        gap_minutes: int = 5, 
+        config: Optional[AppConfig] = None,
+        time_provider: Optional[TimeProvider] = None
+    ):
         self._config = config or get_config()
+        self._time_provider = time_provider or get_time_provider()
         validator = get_schedule_validator()
         self.gap_minutes = validator.validate_gap_minutes(gap_minutes)
     
@@ -322,12 +332,19 @@ class ScheduleGenerator:
     def config(self) -> AppConfig:
         return self._config
     
+    @property
+    def time_provider(self) -> TimeProvider:
+        return self._time_provider
+    
+    def _get_current_date(self) -> date:
+        return self._time_provider.today()
+    
     def generate_schedule(
         self,
         pets: List[Pet],
         start_time: Optional[time] = None,
         meals_per_day: int = 2,
-        date: Optional[datetime.date] = None
+        date: Optional[date] = None
     ) -> DailySchedule:
         
         validator = get_schedule_validator()
@@ -341,7 +358,7 @@ class ScheduleGenerator:
             raise wrap_exception(e, "验证每日喂食次数")
         
         if date is None:
-            date = datetime.now().date()
+            date = self._get_current_date()
         
         if not pets:
             raise EmptyPetsListError(operation="生成排班表")
@@ -387,8 +404,13 @@ class ScheduleGenerator:
 
 
 class PetFeederManager:
-    def __init__(self, config: Optional[AppConfig] = None):
+    def __init__(
+        self, 
+        config: Optional[AppConfig] = None,
+        time_provider: Optional[TimeProvider] = None
+    ):
         self._config = config or get_config()
+        self._time_provider = time_provider or get_time_provider()
         self.pets: List[Pet] = []
         
         try:
@@ -401,15 +423,23 @@ class PetFeederManager:
         try:
             self.schedule_generator = ScheduleGenerator(
                 gap_minutes=self._config.schedule.default_gap_minutes,
-                config=self._config
+                config=self._config,
+                time_provider=self._time_provider
             )
         except Exception as e:
             print(f"警告: 排班器初始化失败，使用默认设置: {e}")
-            self.schedule_generator = ScheduleGenerator(gap_minutes=5)
+            self.schedule_generator = ScheduleGenerator(
+                gap_minutes=5, 
+                time_provider=self._time_provider
+            )
     
     @property
     def config(self) -> AppConfig:
         return self._config
+    
+    @property
+    def time_provider(self) -> TimeProvider:
+        return self._time_provider
     
     def add_pet(self, pet: Pet):
         if not isinstance(pet, Pet):
